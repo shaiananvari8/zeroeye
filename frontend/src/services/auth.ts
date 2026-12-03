@@ -129,6 +129,28 @@ let currentTokens: AuthTokens | null = null;
 let currentUser: User | null = null;
 let refreshTimer: number | null = null;
 let authListeners: Array<(user: User | null) => void> = [];
+let refreshPromise: Promise<AuthTokens | null> | null = null;
+const authChannel = typeof window !== 'undefined' ? new BroadcastChannel('tot_auth_channel') : null;
+
+if (authChannel) {
+  authChannel.onmessage = (event) => {
+    if (event.data?.type === 'TOKEN_REFRESHED') {
+      const tokens = event.data.tokens;
+      currentTokens = tokens;
+      scheduleTokenRefresh(tokens);
+      // We don't notify listeners here because the user data didn't change,
+      // but we update the local currentTokens so subsequent API calls use it.
+    } else if (event.data?.type === 'LOGOUT') {
+      clearStoredTokens();
+      currentUser = null;
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      notifyListeners(null);
+    }
+  };
+}
 
 // ---------------------------------------------------------------------------
 // HELPERS
@@ -273,28 +295,41 @@ export async function logout(): Promise<void> {
     refreshTimer = null;
   }
 
+  authChannel?.postMessage({ type: 'LOGOUT' });
   notifyListeners(null);
 }
 
 export async function refreshTokens(): Promise<AuthTokens | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
   const tokens = currentTokens || loadStoredTokens();
   if (!tokens?.refreshToken) return null;
 
-  try {
-    const response = await post<{ tokens: AuthTokens }>('/auth/refresh', {
-      refreshToken: tokens.refreshToken,
-    });
+  refreshPromise = (async () => {
+    try {
+      const response = await post<{ tokens: AuthTokens }>('/auth/refresh', {
+        refreshToken: tokens.refreshToken,
+      });
 
-    storeTokens(response.data.tokens);
-    scheduleTokenRefresh(response.data.tokens);
+      storeTokens(response.data.tokens);
+      scheduleTokenRefresh(response.data.tokens);
+      authChannel?.postMessage({ type: 'TOKEN_REFRESHED', tokens: response.data.tokens });
 
-    return response.data.tokens;
-  } catch {
-    clearStoredTokens();
-    currentUser = null;
-    notifyListeners(null);
-    return null;
-  }
+      return response.data.tokens;
+    } catch {
+      clearStoredTokens();
+      currentUser = null;
+      notifyListeners(null);
+      authChannel?.postMessage({ type: 'LOGOUT' });
+      return null;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
 }
 
 export async function getCurrentUser(): Promise<User | null> {
