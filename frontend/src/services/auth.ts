@@ -448,3 +448,19 @@ export function hasRole(role: UserRole | UserRole[]): boolean {
   }
   return currentUser.role === role;
 }
+
+// Single-flight token refresh handling
+auth.isRefreshing = false;
+auth.refreshSubscribers = [];
+
+// BroadcastChannel for cross-tab communication
+const broadcastChannel = new BroadcastChannel('auth-refresh');
+
+broadcastChannel.onmessage = (event) => {
+  if (event.data.type === 'refresh-success') {
+    auth.setToken(event.data.token);
+    auth.refreshSubscribers.forEach((subscriber) => subscriber(event.data.token));
+  } else if (event.data.type === 'refresh-failure') {
+    auth.refreshSubscribers.forEach((subscriber) => subscriber(null));
+  }
+};
